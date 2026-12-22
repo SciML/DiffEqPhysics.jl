@@ -8,6 +8,7 @@ updates:
   - package-ecosystem: "julia"
     directories:
       - "/"
+      - "/test/qa"
     schedule:
       interval: "daily"
     groups:
