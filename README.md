@@ -1,7 +1,7 @@
 # DiffEqPhysics
 
 [![Join the chat at https://julialang.zulipchat.com](https://img.shields.io/badge/chat-on%20zulip-blue)](https://julialang.zulipchat.com)
-[![Build Status](https://github.com/SciML/DiffEqPhysics.jl/workflows/CI/badge.svg)](https://github.com/SciML/DiffEqPhysics.jl/actions?query=workflow%3ACI)
+[![Build Status](https://github.com/SciML/DiffEqPhysics.jl/actions/workflows/Tests.yml/badge.svg)](https://github.com/SciML/DiffEqPhysics.jl/actions/workflows/Tests.yml)
 
 DiffEqPhysics.jl provides physics-based problem types for the [SciML](https://sciml.ai) ecosystem. The main feature is `HamiltonianProblem`, which allows you to define and solve Hamiltonian systems using automatic differentiation.
 
