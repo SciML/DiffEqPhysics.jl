@@ -55,8 +55,6 @@ function orbitplot(sol::AbstractSciMLSolution; body_names = nothing, dim = 3)
     return OrbitPlot(sol, body_names, dim)
 end
 
-export orbitplot
-
 """
     plot_orbits(sol; body_names=nothing, dim=3)
 
