@@ -1,6 +1,6 @@
 using Test
 using DiffEqPhysics, ForwardDiff, OrdinaryDiffEq
-using StaticArrays, LinearAlgebra, Random
+using StaticArrays, Random
 
 test_solve(prob...) = mapreduce(p -> solve(p, Tsit5(), dt = 1 // 2).u, ==, prob)
 
