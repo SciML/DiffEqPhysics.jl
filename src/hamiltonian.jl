@@ -178,6 +178,72 @@ function HamiltonianProblem{false}(H, p0, q0, tspan, param = NullParameters(); k
     return HamiltonianProblem{false}((dp, dq), p0, q0, tspan, param; kwargs...)
 end
 
+_neg_hamiltonian_q(q, H, p, param, t) = -H(p, q, param, t)
+_hamiltonian_p(p, H, q, param, t) = H(p, q, param, t)
+_neg_hamiltonian_q(q, H, p, param) = -H(p, q, param)
+_hamiltonian_p(p, H, q, param) = H(p, q, param)
+
+struct HamiltonianGradientPrep{X, C, P, N}
+    prep::P
+    shape::NTuple{N, Int}
+    lock::Threads.SpinLock
+end
+
+prepare_hamiltonian_gradient(f, x, contexts) = nothing
+
+function prepare_hamiltonian_gradient(
+        f::F, x::Array{T, N}, contexts::C
+    ) where {F, T <: AbstractFloat, N, C}
+    (isconcretetype(T) && !isempty(x)) || return nothing
+    prep = prepare_gradient(f, FORWARDDIFF_BACKEND, x, contexts...)
+    return HamiltonianGradientPrep{typeof(x), C, typeof(prep), N}(
+        prep, size(x), Threads.SpinLock()
+    )
+end
+
+function hamiltonian_gradient!(f::F, out, ::Nothing, x, contexts::C) where {F, C}
+    return gradient!(f, out, FORWARDDIFF_BACKEND, x, contexts...)
+end
+
+function hamiltonian_gradient!(
+        f::F, out, cache::HamiltonianGradientPrep{X, C}, x, contexts::D
+    ) where {F, X, C, D}
+    if typeof(x) === X && size(x) == cache.shape && D === C && trylock(cache.lock)
+        try
+            return gradient!(f, out, cache.prep, FORWARDDIFF_BACKEND, x, contexts...)
+        finally
+            unlock(cache.lock)
+        end
+    end
+    return hamiltonian_gradient!(f, out, nothing, x, contexts)
+end
+
+function hamiltonian_callbacks(H, p0, q0, param, t0)
+    qprep = t0 === nothing ? nothing :
+        prepare_hamiltonian_gradient(_neg_hamiltonian_q, q0, (Constant(H), Constant(p0), Constant(param), Constant(t0)))
+    pprep = t0 === nothing ? nothing :
+        prepare_hamiltonian_gradient(_hamiltonian_p, p0, (Constant(H), Constant(q0), Constant(param), Constant(t0)))
+    dp = (out, p, q, param, t) -> hamiltonian_gradient!(
+        _neg_hamiltonian_q, out, qprep, q, (Constant(H), Constant(p), Constant(param), Constant(t))
+    )
+    dq = (out, p, q, param, t) -> hamiltonian_gradient!(
+        _hamiltonian_p, out, pprep, p, (Constant(H), Constant(q), Constant(param), Constant(t))
+    )
+    return dp, dq
+end
+
+function hamiltonian_callbacks(H, p0, q0, param)
+    qprep = prepare_hamiltonian_gradient(_neg_hamiltonian_q, q0, (Constant(H), Constant(p0), Constant(param)))
+    pprep = prepare_hamiltonian_gradient(_hamiltonian_p, p0, (Constant(H), Constant(q0), Constant(param)))
+    dp = (out, p, q, param, t) -> hamiltonian_gradient!(
+        _neg_hamiltonian_q, out, qprep, q, (Constant(H), Constant(p), Constant(param))
+    )
+    dq = (out, p, q, param, t) -> hamiltonian_gradient!(
+        _hamiltonian_p, out, pprep, p, (Constant(H), Constant(q), Constant(param))
+    )
+    return dp, dq
+end
+
 function HamiltonianProblem{true}(H, p0, q0, tspan, param = NullParameters(); kwargs...)
     try
         isinplace(H, 4)
@@ -190,30 +256,14 @@ function HamiltonianProblem{true}(H, p0, q0, tspan, param = NullParameters(); kw
             throw(HamiltonianFunctionArgumentsError(e.fname, e.f))
         end
     end
-    let backend = FORWARDDIFF_BACKEND
-
-        if 4 in numargs(H)
-            dp = (
-                Δp, p, q, param,
-                t,
-            ) -> gradient!(q -> -H(p, q, param, t), Δp, backend, q)
-            dq = (
-                Δq, p, q, param,
-                t,
-            ) -> gradient!(p -> H(p, q, param, t), Δq, backend, p)
-        else
-            issue_depwarn()
-            dp = (
-                Δp, p, q, param,
-                t,
-            ) -> gradient!(q -> -H(p, q, param), Δp, backend, q)
-            dq = (
-                Δq, p, q, param,
-                t,
-            ) -> gradient!(p -> H(p, q, param), Δq, backend, p)
-        end
-        return HamiltonianProblem{true}((dp, dq), p0, q0, tspan, param; kwargs...)
+    callbacks = if 4 in numargs(H)
+        t0 = tspan isa Tuple{Any, Any} ? first(tspan) : nothing
+        hamiltonian_callbacks(H, p0, q0, param, t0)
+    else
+        issue_depwarn()
+        hamiltonian_callbacks(H, p0, q0, param)
     end
+    return HamiltonianProblem{true}(callbacks, p0, q0, tspan, param; kwargs...)
 end
 
 function issue_depwarn()

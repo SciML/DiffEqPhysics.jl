@@ -61,3 +61,5 @@ prob_4 = DynamicalODEProblem(acc, vel, p0, q0, (0.0, 10.0))
     prob4 = HamiltonianProblem(h, p0, q0, (0.0, 10.0))
     @test test_solve(prob4, prob_4)
 end
+
+include("Core/hamiltonian_test.jl")

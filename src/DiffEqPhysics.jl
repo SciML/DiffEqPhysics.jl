@@ -2,7 +2,8 @@ module DiffEqPhysics
 
 using PrecompileTools: @compile_workload, @setup_workload
 using RecursiveArrayTools: ArrayPartition
-using DifferentiationInterface: AutoForwardDiff, derivative, gradient, gradient!
+using DifferentiationInterface: AutoForwardDiff, Constant, derivative, gradient, gradient!,
+    prepare_gradient
 import ForwardDiff
 using StaticArraysCore: StaticArraysCore
 using RecipesBase: @recipe, @series
