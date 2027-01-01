@@ -61,6 +61,49 @@ end
     @test all(results)
 end
 
+legacy_parameter_energy(p, q, k) = (sum(abs2, p) + k * sum(abs2, q)) / 2
+parameter_energy(p, q, k, t) = legacy_parameter_energy(p, q, k)
+coupled_energy(p, q, k, t) = sum(p .* q)
+
+function fresh_parameter_force(energy, k)
+    prob = HamiltonianProblem(energy, [1.0, 2.0], [3.0, 4.0], (0.0, 1.0), k)
+    out = ArrayPartition(zeros(typeof(k), 2), zeros(typeof(k), 2))
+    prob.f(out, prob.u0, prob.p, 0.5)
+    return out.x[1][1]
+end
+
+fresh_parameter_force(k) = fresh_parameter_force(parameter_energy, k)
+fresh_legacy_force(k) = fresh_parameter_force(legacy_parameter_energy, k)
+
+function fresh_time_force(t)
+    prob = HamiltonianProblem(prepared_energy, [1.0], [2.0], (zero(t), one(t)), 2.0)
+    out = ArrayPartition(zeros(typeof(t), 1), zeros(typeof(t), 1))
+    prob.f(out, prob.u0, prob.p, t)
+    return out.x[1][1]
+end
+
+function fresh_coupled_rhs(x, p, q)
+    prob = HamiltonianProblem(coupled_energy, p, q, (0.0, 1.0))
+    out = ArrayPartition(zeros(typeof(x), 1), zeros(typeof(x), 1))
+    prob.f(out, prob.u0, prob.p, 0.5)
+    return out
+end
+
+@testset "ForwardDiff through fresh mutable Hamiltonian problems" begin
+    @test fresh_parameter_force(2.0) == -6.0
+    @test ForwardDiff.derivative(fresh_parameter_force, 2.0) == -3.0
+
+    @test fresh_time_force(0.5) == -5.0
+    @test ForwardDiff.derivative(fresh_time_force, 0.5) == -2.0
+
+    @test fresh_coupled_rhs(2.0, [2.0], [3.0]).x == ([-2.0], [3.0])
+    @test ForwardDiff.derivative(p -> fresh_coupled_rhs(p, [p], [3.0]).x[1][1], 2.0) == -1.0
+    @test ForwardDiff.derivative(q -> fresh_coupled_rhs(q, [2.0], [q]).x[2][1], 3.0) == 1.0
+
+    @test fresh_legacy_force(2.0) == -6.0
+    @test ForwardDiff.derivative(fresh_legacy_force, 2.0) == -3.0
+end
+
 @testset "Reentrant Hamiltonian RHS and exception recovery" begin
     p0, q0 = ones(17), fill(2.0, 17)
     k, t = 2.0, 0.5

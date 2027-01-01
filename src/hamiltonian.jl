@@ -180,27 +180,29 @@ end
 
 function hamiltonian_gradient(f::F, x, other, param, t0, time::T) where {F, T}
     backend = FORWARDDIFF_BACKEND
+    # ForwardDiff's tag must distinguish the types of the passive inputs.
+    bind_energy(other, param, t) = y -> f(y, other, param, t)
     if t0 !== nothing && x isa Array{<:AbstractFloat} && isconcretetype(eltype(x)) && !isempty(x)
         shape = size(x)
-        contexts = (Constant(other), Constant(param), Constant(something(t0)))
-        x_type, context_type = typeof(x), typeof(contexts)
-        prep = prepare_gradient(f, backend, x, contexts...)
+        initial_energy = bind_energy(other, param, something(t0))
+        x_type, energy_type = typeof(x), typeof(initial_energy)
+        prep = prepare_gradient(initial_energy, backend, x)
         lock = Threads.SpinLock()
         return function (out, y, other, param, t)
-            args = (Constant(other), Constant(param), Constant(time(t)))
+            energy = bind_energy(other, param, time(t))
             if typeof(y) === x_type && size(y) == shape &&
-                    typeof(args) === context_type && trylock(lock)
+                    typeof(energy) === energy_type && trylock(lock)
                 try
-                    return gradient!(f, out, prep, backend, y, args...)
+                    return gradient!(energy, out, prep, backend, y)
                 finally
                     unlock(lock)
                 end
             end
-            return gradient!(f, out, backend, y, args...)
+            return gradient!(energy, out, backend, y)
         end
     end
     return (out, y, other, param, t) ->
-    gradient!(f, out, backend, y, Constant(other), Constant(param), Constant(time(t)))
+    gradient!(bind_energy(other, param, time(t)), out, backend, y)
 end
 
 function HamiltonianProblem{true}(H, p0, q0, tspan, param = NullParameters(); kwargs...)
