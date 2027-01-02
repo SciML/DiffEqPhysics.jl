@@ -178,28 +178,78 @@ function HamiltonianProblem{false}(H, p0, q0, tspan, param = NullParameters(); k
     return HamiltonianProblem{false}((dp, dq), p0, q0, tspan, param; kwargs...)
 end
 
+const PRIMITIVE_DUAL_FREE_TYPES = Union{
+    Float16, Float32, Float64,
+    Int8, Int16, Int32, Int64, Int128,
+    UInt8, UInt16, UInt32, UInt64, UInt128,
+    Bool, Char, Nothing, Missing, Symbol, String, NullParameters,
+}
+
+# Only prepare gradients when the bound callable's type cannot hide a ForwardDiff Dual
+# behind an abstract container or field (e.g. `Dict{Symbol,Real}`, `Vector{Any}`, `Ref{Any}`).
+function is_dual_free_type(
+        @nospecialize(T::Type),
+        seen::IdDict{Any, Nothing} = IdDict{Any, Nothing}(),
+    )
+    isconcretetype(T) || return false
+    haskey(seen, T) && return true
+    T <: PRIMITIVE_DUAL_FREE_TYPES && return true
+    T <: Array && return is_dual_free_type(eltype(T), seen)
+    T <: Dict &&
+        return is_dual_free_type(keytype(T), seen) && is_dual_free_type(valtype(T), seen)
+    if T <: Real || T <: Ptr || T <: Type || T <: Module ||
+            (fieldcount(T) == 0 && !Base.issingletontype(T))
+        return false
+    end
+    seen[T] = nothing
+    for F in fieldtypes(T)
+        is_dual_free_type(F, seen) || return false
+    end
+    return true
+end
+
+@generated function dual_free_val(::Type{T}) where {T}
+    return is_dual_free_type(T) ? Val{true}() : Val{false}()
+end
+
+function prepare_hamiltonian_gradient(
+        ::Val{true}, initial_energy, x, bind_energy, backend, time
+    )
+    x_type, energy_type, shape = typeof(x), typeof(initial_energy), size(x)
+    prep = prepare_gradient(initial_energy, backend, x)
+    lock = Threads.SpinLock()
+    return function (out, y, other, param, t)
+        energy = bind_energy(other, param, time(t))
+        if typeof(y) === x_type && size(y) == shape &&
+                typeof(energy) === energy_type && trylock(lock)
+            try
+                return gradient!(energy, out, prep, backend, y)
+            finally
+                unlock(lock)
+            end
+        end
+        return gradient!(energy, out, backend, y)
+    end
+end
+
+function prepare_hamiltonian_gradient(
+        ::Val{false}, initial_energy, x, bind_energy, backend, time
+    )
+    return (out, y, other, param, t) ->
+    gradient!(bind_energy(other, param, time(t)), out, backend, y)
+end
+
 function hamiltonian_gradient(f::F, x, other, param, t0, time::T) where {F, T}
     backend = FORWARDDIFF_BACKEND
     # ForwardDiff's tag must distinguish the types of the passive inputs.
     bind_energy(other, param, t) = y -> f(y, other, param, t)
     if t0 !== nothing && x isa Array{<:AbstractFloat} && isconcretetype(eltype(x)) && !isempty(x)
-        shape = size(x)
         initial_energy = bind_energy(other, param, something(t0))
-        x_type, energy_type = typeof(x), typeof(initial_energy)
-        prep = prepare_gradient(initial_energy, backend, x)
-        lock = Threads.SpinLock()
-        return function (out, y, other, param, t)
-            energy = bind_energy(other, param, time(t))
-            if typeof(y) === x_type && size(y) == shape &&
-                    typeof(energy) === energy_type && trylock(lock)
-                try
-                    return gradient!(energy, out, prep, backend, y)
-                finally
-                    unlock(lock)
-                end
-            end
-            return gradient!(energy, out, backend, y)
-        end
+        # Dispatch via `Val` so Julia does not infer `prepare_gradient` (which triggers
+        # ForwardDiff's `@generated tagcount`) for abstract or opaque passive contexts.
+        return prepare_hamiltonian_gradient(
+            dual_free_val(typeof(initial_energy)), initial_energy, x, bind_energy, backend, time
+        )
     end
     return (out, y, other, param, t) ->
     gradient!(bind_energy(other, param, time(t)), out, backend, y)

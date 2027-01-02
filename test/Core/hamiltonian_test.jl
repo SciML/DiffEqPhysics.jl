@@ -136,3 +136,102 @@ end
     fail[] = false
     @test hamiltonian_rhs(prob, t).x == (-(k + t) .* q0, p0)
 end
+
+
+dict_parameter_energy(p, q, param, t) = (sum(abs2, p) + param[:k] * sum(abs2, q)) / 2
+indexed_parameter_energy(p, q, k, t) = (sum(abs2, p) + (k[1] + t) * sum(abs2, q)) / 2
+remade_indexed_energy(p, q, k, t) = (sum(abs2, p) + (k[1] + t) * sum(abs2, q)) / 2
+typed_then_any_energy(p, q, k, t) = (sum(abs2, p) + (k[1] + t) * sum(abs2, q)) / 2
+ref_parameter_energy(p, q, k, t) = (sum(abs2, p) + (k[] + t) * sum(abs2, q)) / 2
+named_parameter_energy(p, q, k, t) = (sum(abs2, p) + (k.k + t) * sum(abs2, q)) / 2
+
+function fresh_dict_force(k)
+    prob = HamiltonianProblem(dict_parameter_energy, [1.0], [2.0], (0.0, 1.0), Dict{Symbol, Real}(:k => k))
+    out = ArrayPartition(zeros(typeof(k), 1), zeros(typeof(k), 1))
+    prob.f(out, prob.u0, prob.p, 0.5)
+    return out.x[1][1]
+end
+
+function existing_container_force(prob, param, x)
+    out = ArrayPartition(zeros(typeof(x), 1), zeros(typeof(x), 1))
+    prob.f(out, prob.u0, param, 0.5)
+    return out.x[1][1]
+end
+
+function remade_any_force(prob, x)
+    modified = remake(prob; p = Any[x])
+    out = ArrayPartition(zeros(typeof(x), 1), zeros(typeof(x), 1))
+    modified.f(out, modified.u0, modified.p, 0.5)
+    return out.x[1][1]
+end
+
+function nested_dict_any_force(prob, x)
+    return existing_container_force(prob, Dict{Any, Any}(:k => x), x)
+end
+
+function nested_vec_any_force(prob, x)
+    return existing_container_force(prob, Any[x], x)
+end
+
+function nested_vec_real_force(prob, x)
+    return existing_container_force(prob, Real[x], x)
+end
+
+function nested_ref_any_force(prob, x)
+    return existing_container_force(prob, Ref{Any}(x), x)
+end
+
+function nested_named_any_force(prob, x)
+    return existing_container_force(prob, NamedTuple{(:k,), Tuple{Any}}((x,)), x)
+end
+
+function typed_then_any_force(prob, x)
+    return existing_container_force(prob, Any[x], x)
+end
+
+function closure_ref_any_force(prob, box, x)
+    box[] = x
+    out = ArrayPartition(zeros(typeof(x), 1), zeros(typeof(x), 1))
+    prob.f(out, prob.u0, prob.p, 0.5)
+    return out.x[1][1]
+end
+
+@testset "ForwardDiff through abstract passive contexts" begin
+    # Constructor warmup alone must not register an inner ForwardDiff tag.
+    HamiltonianProblem(dict_parameter_energy, [1.0], [2.0], (0.0, 1.0), Dict{Symbol, Real}(:k => 2.0))
+    @test ForwardDiff.derivative(fresh_dict_force, 2.0) == -2.0
+
+    any_prob = HamiltonianProblem(indexed_parameter_energy, [1.0], [2.0], (0.0, 1.0), Any[2.0])
+    @test ForwardDiff.derivative(x -> nested_vec_any_force(any_prob, x), 2.0) == -2.0
+
+    any_remake_prob = HamiltonianProblem(remade_indexed_energy, [1.0], [2.0], (0.0, 1.0), Any[2.0])
+    @test ForwardDiff.derivative(x -> remade_any_force(any_remake_prob, x), 2.0) == -2.0
+
+    real_prob = HamiltonianProblem(indexed_parameter_energy, [1.0], [2.0], (0.0, 1.0), Real[2.0])
+    @test ForwardDiff.derivative(x -> nested_vec_real_force(real_prob, x), 2.0) == -2.0
+
+    dict_any_prob = HamiltonianProblem(dict_parameter_energy, [1.0], [2.0], (0.0, 1.0), Dict{Any, Any}(:k => 2.0))
+    @test ForwardDiff.derivative(x -> nested_dict_any_force(dict_any_prob, x), 2.0) == -2.0
+
+    ref_prob = HamiltonianProblem(ref_parameter_energy, [1.0], [2.0], (0.0, 1.0), Ref{Any}(2.0))
+    @test ForwardDiff.derivative(x -> nested_ref_any_force(ref_prob, x), 2.0) == -2.0
+
+    nt_prob = HamiltonianProblem(named_parameter_energy, [1.0], [2.0], (0.0, 1.0), NamedTuple{(:k,), Tuple{Any}}((2.0,)))
+    @test ForwardDiff.derivative(x -> nested_named_any_force(nt_prob, x), 2.0) == -2.0
+
+    box = Ref{Any}(2.0)
+    closure_energy = (p, q, k, t) -> (sum(abs2, p) + (box[] + t) * sum(abs2, q)) / 2
+    closure_prob = HamiltonianProblem(closure_energy, [1.0], [2.0], (0.0, 1.0), 2.0)
+    @test ForwardDiff.derivative(x -> closure_ref_any_force(closure_prob, box, x), 2.0) == -2.0
+
+    # A warmed typed problem must fall back cleanly when later called with an Any container holding a dual.
+    typed_prob = HamiltonianProblem(typed_then_any_energy, [1.0], [2.0], (0.0, 1.0), [2.0])
+    hamiltonian_rhs(typed_prob, 0.5)
+    @test ForwardDiff.derivative(x -> typed_then_any_force(typed_prob, x), 2.0) == -2.0
+
+    # Concrete primal passive container (Dict{Symbol, Float64}) remains eligible for caching.
+    typed_dict_prob = HamiltonianProblem(dict_parameter_energy, [1.0], [2.0], (0.0, 1.0), Dict(:k => 2.0))
+    typed_out = similar(typed_dict_prob.u0)
+    @test rhs_allocations(typed_dict_prob.f.f1, typed_out.x[1], typed_dict_prob.u0.x[1], typed_dict_prob.u0.x[2], typed_dict_prob.p, 0.5) == 0
+    @test rhs_allocations(typed_dict_prob.f.f2, typed_out.x[2], typed_dict_prob.u0.x[1], typed_dict_prob.u0.x[2], typed_dict_prob.p, 0.5) == 0
+end
